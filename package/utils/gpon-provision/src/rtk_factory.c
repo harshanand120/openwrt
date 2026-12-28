@@ -512,6 +512,7 @@ static const struct map MAP[] = {
 	{ "mac",           F_HW, "ELAN_MAC_ADDR",     1, 0 },
 	{ "wlan_mac",      F_HW, "WLAN_MAC_ADDR",     1, 0 },
 	{ "sn",            F_HW, "GPON_SN",           0, 0 },
+	{ "hw_sn",         F_HW, "HW_SERIAL_NO",      0, 0 },
 	{ "oui",           F_HW, "OUI",               0, 0 },
 	{ "vendor_id",     F_HW, "PON_VENDOR_ID",     0, 0 },
 	{ "model",         F_HW, "GPON_ONU_MODEL",    0, 0 },

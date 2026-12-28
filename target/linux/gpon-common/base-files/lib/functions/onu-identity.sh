@@ -249,12 +249,23 @@ omci_id_apply() {
 	return 0
 }
 
-# The serial this unit ranges with: the operator's under source=manual (a clone),
+# The factory serial of the board @1, from its GPON_SN @2 and its HW_SERIAL_NO @3. On the Genexis Earth-1000
+# GPON_SN is the field an owner rewrites to clone another ONU, so the board's own serial comes first.
+factory_serial() {
+	case "$1:$3" in
+	genexis,earth-1000:*00000000) ;;
+	genexis,earth-1000:[A-Z][A-Z][A-Z][A-Z][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f])
+		printf '%s' "$3"
+		return ;;
+	esac
+	printf '%s' "$2"
+}
+
+# The serial this unit ranges with: the operator's gpon.identity.sn when set, whatever the source,
 # else the factory one ($1).
 gpon_serial() {
 	local sn
-	if [ "$(uci -q get gpon.identity.source)" = manual ] &&
-		sn=$(uci -q get gpon.identity.sn) && [ -n "$sn" ]; then
+	if sn=$(uci -q get gpon.identity.sn) && [ -n "$sn" ]; then
 		printf '%s' "$sn"
 	else
 		printf '%s' "$1"

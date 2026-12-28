@@ -76,6 +76,17 @@ goes back to `sw_commit`, so a restart or power cut brings the vendor firmware b
 The box is at `192.168.1.1` on the LAN port, untagged. **Root has no password and telnet is
 on, so set a password straight away.**
 
+The ONU uses its own serial (`HW_SERIAL_NO` in the `config` partition, or `GPON_SN` if that is
+empty). If your ISP knows the line by another serial, including one you wrote to `GPON_SN` in
+the vendor firmware, set it **before** connecting the fibre. Two ONUs with the same serial must
+never be on the fibre together.
+
+```sh
+uci set gpon.identity.sn='XXXX12345678'
+uci commit gpon
+reboot
+```
+
 Some ISPs check the software version an ONU reports. By default this is OpenWrt's version.
 To set another value:
 

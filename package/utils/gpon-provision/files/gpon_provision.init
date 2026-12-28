@@ -107,12 +107,11 @@ provision() {
 		if [ "$source" = "factory" ]; then
 			mac=${RTK_mac:-}
 			oui=${RTK_oui:-}
-			sn=${RTK_sn:-}
 		else
 			[ -n "$mac" ] || mac=${RTK_mac:-}
 			[ -n "$oui" ] || oui=${RTK_oui:-}
-			[ -n "$sn" ]  || sn=${RTK_sn:-}
 		fi
+		[ -n "$sn" ] || sn=$(factory_serial "$(cat /tmp/sysinfo/board_name)" "${RTK_sn:-}" "${RTK_hw_sn:-}")
 		[ -n "$vid" ]     || vid=${RTK_vendor_id:-}
 		# SW-block params: adopt the factory value only where the installer left UCI empty.
 		[ -n "$loid" ]    || loid=${RTK_loid:-}
@@ -375,7 +374,8 @@ try_identity() {
 	config_load gpon
 	config_get part storage config_part config
 	if [ "${1:-}" = fresh ]; then rtk_load "$part"; else rtk_need "$part"; fi
-	sn=$(gpon_serial "${RTK_sn:-$(unit_identity sn)}")
+	sn=$(factory_serial "$(cat /tmp/sysinfo/board_name)" "${RTK_sn:-}" "${RTK_hw_sn:-}")
+	sn=$(gpon_serial "${sn:-$(unit_identity sn)}")
 	[ -n "$sn" ] || { log "no GPON serial available; will retry"; return 1; }
 
 	backend=$(optics_backend)
