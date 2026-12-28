@@ -3871,9 +3871,18 @@ static int gpon_avc_sent;	/* OMCI oper-state AVCs emitted this O5 (reset on re-r
  * this pool, which answers its grants with idle GEM; the WAN's stays on
  * GPON_DATA_TCONT, and one alloc is never in two CAM entries. */
 
+static u16 luna_data_vid[LUNA_SVC_VIDS];	/* the VIDs on the data GEM itself, 0 = free */
+
 static void luna_svc_publish(const struct omci_vlan_service *svc, unsigned int n)
 {
 	unsigned int i, k, m = 0;
+
+	for (k = 0; k < n; k++)
+		if (svc[k].vid && svc[k].gem_port == luna_data.armed.gem && m < LUNA_SVC_VIDS)
+			WRITE_ONCE(luna_data_vid[m++], svc[k].vid);
+	while (m < LUNA_SVC_VIDS)
+		WRITE_ONCE(luna_data_vid[m++], 0);
+	m = 0;
 
 	for (k = 0; k < n; k++)
 		for (i = 0; i < LUNA_IDLE_TCONT_N && m < LUNA_SVC_VIDS; i++)
@@ -4123,6 +4132,28 @@ u8 luna_gpon_svc_flow(int vid)
 	return 0;
 }
 EXPORT_SYMBOL(luna_gpon_svc_flow);
+
+/* Every service VLAN and the flow that carries it, as vid << 8 | flow; 0 while the data GEM is down. */
+unsigned int luna_gpon_bridge_vids(u32 *out, unsigned int max)
+{
+	unsigned int i, n = 0;
+	u32 e;
+
+	if (!READ_ONCE(gpon_data_installed))
+		return 0;
+	for (i = 0; i < LUNA_SVC_VIDS && n < max; i++) {
+		e = READ_ONCE(luna_data_vid[i]);
+		if (e)
+			out[n++] = e << 8 | GPON_DATA_FLOW;
+	}
+	for (i = 0; i < LUNA_SVC_VIDS && n < max; i++) {
+		e = READ_ONCE(luna_svc_vid_flow[i]);
+		if (e)
+			out[n++] = e;
+	}
+	return n;
+}
+EXPORT_SYMBOL(luna_gpon_bridge_vids);
 
 static void luna_idle_slot_free(unsigned int i)
 {

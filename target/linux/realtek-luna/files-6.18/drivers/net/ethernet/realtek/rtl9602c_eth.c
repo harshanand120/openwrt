@@ -311,10 +311,185 @@ static void rtl9602c_pon_mc_policy(struct luna_eth *ep)
 							     READ_ONCE(m->capturers)));
 }
 
+/* hw_bridge: each service VLAN holds the LAN ports and the PON alone, so the CPU sees none of its frames and
+ * cannot forward a second copy. Nothing is learned: a frame floods to the VLAN's other side. A classifier rule
+ * per VLAN and LAN port names the upstream flow (GEM). Everything else stays on cpu_bridge.
+ * Limitation: 1 s poll of the OLT's VLAN list, a notifier if a reconnect must recover faster. */
+static bool hw_bridge = true;
+module_param(hw_bridge, bool, 0644);
+MODULE_PARM_DESC(hw_bridge, "the switch forwards the OLT's VLANs between LAN and PON without the CPU (default 1)");
+
+#define HWB_VIDS	4u
+#define HWB_RULE_FIRST	32u
+#define HWB_RULES	(HWB_VIDS * 2)
+
+static struct {
+	struct delayed_work work;
+	struct luna_eth *ep;
+	u32 set[HWB_VIDS];	/* installed, vid << 8 | flow */
+	unsigned int n;
+	int error;		/* of the last table write */
+} hwb;
+
+/* requested: the switch above; active: VLANs the chip forwards now, as vid:flow. */
+static int hwb_status_get(char *buf, const struct kernel_param *kp)
+{
+	unsigned int i, n = READ_ONCE(hwb.n);
+	int len = sysfs_emit(buf, "requested=%u active=%u error=%d vlans=", READ_ONCE(hw_bridge), n, READ_ONCE(hwb.error));
+
+	for (i = 0; i < n && i < HWB_VIDS; i++)
+		len += sysfs_emit_at(buf, len, "%s%u:%u", i ? "," : "", hwb.set[i] >> 8, hwb.set[i] & 0xff);
+	return len + sysfs_emit_at(buf, len, "\n");
+}
+
+static const struct kernel_param_ops hwb_status_ops = { .get = hwb_status_get };
+module_param_cb(hw_bridge_status, &hwb_status_ops, NULL, 0444);
+
+/* The classifier's care bits: direction (0 = up), VID, C-tag present, ingress port. */
+static void hwb_rule_encode(u32 rule[2], u32 mask[2], u32 action[3], u16 vid, u8 port, u8 flow)
+{
+	const u32 care = BIT(31) | 0xfffu << 11 | BIT(3) | 7;
+	const u32 data = (u32)vid << 11 | BIT(3) | port;
+
+	rule[0] = data;
+	rule[1] = BIT(16);	/* valid */
+	mask[0] = ~data & care;
+	mask[1] = 0;
+	action[0] = (u32)flow << 24 | BIT(23);
+	action[1] = action[2] = 0;
+}
+
+static int hwb_rule_set(struct luna_eth *ep, unsigned int slot, u32 vid_flow, u8 port)
+{
+	static const u32 zero[2];
+	struct rtl9602c_l34 *l = &ep->cs.l34;
+	unsigned int idx = HWB_RULE_FIRST + slot;
+	u32 rule[2], mask[2], action[3];
+	int rc = l34_cf_write(l, L2_CF_MATCH_TYPE, L2_CF_RULE_BASE + idx, zero, 2);
+
+	if (rc || !vid_flow)
+		return rc;
+	hwb_rule_encode(rule, mask, action, vid_flow >> 8, port, vid_flow & 0xff);
+	rc = l34_cf_write(l, L2_CF_MATCH_TYPE, idx, mask, 2) ?:
+	     l34_cf_write(l, L2_CF_ACTION_TYPE, idx, action, 3);
+	if (rc)
+		return rc;
+	l34_wr(l, L34_CF_ACTION_CTRL + 4 * idx, L34_CF_SID_ENABLE);
+	return l34_cf_write(l, L2_CF_MATCH_TYPE, L2_CF_RULE_BASE + idx, rule, 2);	/* valid last */
+}
+
+static void hwb_flood(struct luna_eth *ep, u32 ports)
+{
+	iowrite32(ports, ep->sw + ep->swm->bc_flood);
+	iowrite32(ports, ep->sw + ep->swm->unkn_mc_flood);
+	iowrite32(ports, ep->sw + ep->swm->unkn_uc_flood);
+}
+
+/* Back to the CPU bridge. The VLANs first: the CPU owns them again before the flood narrows. */
+static int hwb_clear(struct luna_eth *ep)
+{
+	unsigned int i;
+	int rc = 0;
+
+	for (i = 0; i < hwb.n; i++)
+		rc = rtl9602c_vlan_write(ep, hwb.set[i] >> 8, ep->swm->port_mask, 0, 0x1) ?: rc;
+	hwb_flood(ep, BIT(ep->swm->cpu_port));
+	rc = rtl9602c_vlan_write(ep, SW_DEFAULT_VID, 0xf, 0xf, 0x7) ?: rc;
+	for (i = 0; i < HWB_RULES; i++)
+		rc = hwb_rule_set(ep, i, 0, 0) ?: rc;
+	rtl9602c_pon_mc_policy(ep);
+	hwb.n = 0;
+	return rc;
+}
+
+static int hwb_install(struct luna_eth *ep, const u32 *want, unsigned int n)
+{
+	u32 pon = BIT(ep->swm->pon_port), cpu = BIT(ep->swm->cpu_port), cfg = l34_rd(&ep->cs.l34, L34_CF_CFG);
+	unsigned int i, p;
+	int rc = 0;
+
+	if (HWB_RULE_FIRST + HWB_RULES > L2_CF_RULE_BASE - ((cfg >> L34_CF_P1_COUNT_SH) & 255))
+		return -ENOSPC;
+	/* Classify what enters for the PON; what matches no rule passes, but not to the PON. */
+	l34_wr(&ep->cs.l34, L34_CF_CFG, (cfg & ~3u) | BIT(3) | 1);
+	for (i = 0; !rc && i < n; i++)
+		for (p = 0; !rc && p < 2; p++)
+			rc = hwb_rule_set(ep, i * 2 + p, want[i], p);
+	/* The untagged management VLAN leaves the PON before the flood reaches it. */
+	rc = rc ?: rtl9602c_vlan_write(ep, SW_DEFAULT_VID, 0xf & ~pon, 0xf & ~pon, 0x7);
+	if (!rc)
+		hwb_flood(ep, ep->swm->port_mask);
+	for (i = 0; !rc && i < n; i++) {
+		hwb.set[i] = want[i];
+		hwb.n = i + 1;
+		rc = rtl9602c_vlan_write(ep, want[i] >> 8, ep->swm->port_mask & ~cpu, 0, 0);
+	}
+	if (rc)
+		hwb_clear(ep);
+	return rc;
+}
+
+/* The fibre's multicast floods like the rest; the multicast code sets it back to the CPU on its own events. */
+static void hwb_pon_mc_flood(struct luna_eth *ep)
+{
+	const u32 regs[] = { ep->swm->unkn_l2_mc, ep->swm->unkn_ip4_mc, ep->swm->unkn_ip6_mc };
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		void __iomem *w = ep->sw + sw_packed_off(regs[i], ep->swm->pon_port, SW_DA_ACT_BITS);
+
+		iowrite32(sw_packed_ins(ioread32(w), ep->swm->pon_port, SW_DA_ACT_BITS, LUT_MISS_FLOOD), w);
+	}
+}
+
+static void hwb_work(struct work_struct *work)
+{
+	struct luna_eth *ep = hwb.ep;
+	u32 want[HWB_VIDS] = {}, all[8];
+	unsigned int i, n = 0, m;
+	int rc = 0;
+
+	if (!rtnl_trylock())
+		goto again;
+	if (!ep->sw || !ep->cs.l34.ready || READ_ONCE(ep->closing) || READ_ONCE(ep->in_recovery) ||
+	    !netif_running(ep->ndev))
+		goto unlock;
+	m = READ_ONCE(hw_bridge) && cpu_bridge ? luna_gpon_bridge_vids(all, ARRAY_SIZE(all)) : 0;
+	for (i = 0; i < m && n < HWB_VIDS; i++)
+		if (all[i] >> 8 != SW_DEFAULT_VID && all[i] >> 8 != SW_WAN_PVID && all[i] >> 8 < 4095)
+			want[n++] = all[i];
+	mutex_lock(&ep->cs.l34.lock);
+	if (n != hwb.n || memcmp(want, hwb.set, n * sizeof(*want))) {
+		if (hwb.n)
+			rc = hwb_clear(ep);
+		if (!rc && n)
+			rc = hwb_install(ep, want, n);
+		if (rc && !hwb.error)
+			netdev_err(ep->ndev, "hw_bridge: switch tables failed (%d), the CPU forwards\n", rc);
+		if (!rc)
+			netdev_info(ep->ndev, "hw_bridge: %u VLAN(s) in the switch, first %u on flow %u\n",
+				    hwb.n, want[0] >> 8, want[0] & 0xff);
+		hwb.error = rc;
+	}
+	if (hwb.n)
+		hwb_pon_mc_flood(ep);
+	mutex_unlock(&ep->cs.l34.lock);
+unlock:
+	rtnl_unlock();
+again:
+	schedule_delayed_work(&hwb.work, HZ);
+}
+
+static void hwb_stop(void *data)
+{
+	cancel_delayed_work_sync(&hwb.work);
+}
+
 static void luna_chip_sw_min_init(struct luna_eth *ep)
 {
 	if (!ep->sw)
 		return;
+	hwb.n = 0;	/* the tables below are written afresh; the next poll installs again */
 
 	/* Stock switch-init prerequisites (full-init-sequence */
 	writel(readl(SOC_SW_ENABLE) | SW_EN_BIT, SOC_SW_ENABLE);
@@ -1031,6 +1206,10 @@ static void luna_chip_offload_probe(struct luna_eth *ep, struct device *dev)
 			}
 			/* the flowdump node renders the lifecycle's own diag line */
 			ep->cs.l34.fo = ep->cs.fo;
+			hwb.ep = ep;
+			INIT_DELAYED_WORK(&hwb.work, hwb_work);
+			if (!devm_add_action_or_reset(dev, hwb_stop, ep))
+				schedule_delayed_work(&hwb.work, 5 * HZ);
 			if (rtl9602c_ipmc_start(ep))
 				dev_warn(dev, "L34: no multicast route notifier; the CPU routes every group\n");
 			else if (devm_add_action_or_reset(dev, rtl9602c_ipmc_stop, ep))
