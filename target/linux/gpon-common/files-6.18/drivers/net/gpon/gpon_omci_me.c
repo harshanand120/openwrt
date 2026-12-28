@@ -337,7 +337,7 @@ static const struct omci_attr omci_attrs[] = {
 	A_SN(256, 3),				/* #3  Serial number */
 	A_C(256,  4,  1, 0x02),			/* #4  Traffic-mgmt option */
 	A_C(256,  5,  1, 0x00),			/* #5  ATM CC option */
-	A_C(256,  6,  1, 0x00),			/* #6  Battery backup */
+	A_C(256,  6,  1, 0x01),			/* #6  Battery backup */
 	A_C(256,  7,  1, 0x00),			/* #7  Admin state */
 	A_C(256,  8,  1, 0x00),			/* #8  Op state */
 	A_C(256,  9,  1, 0x00),			/* #9  Survival time */
