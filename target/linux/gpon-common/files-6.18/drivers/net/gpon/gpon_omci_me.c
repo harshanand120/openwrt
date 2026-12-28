@@ -685,6 +685,23 @@ static const struct omci_attr omci_attrs[] = {
 	A_CNT(334, 14, 4, 61),		/* #14 Octets256to511 */
 	A_CNT(334, 15, 4, 65),		/* #15 Octets512to1023 */
 	A_CNT(334, 16, 4, 69),		/* #16 Octets1024to1518, G.988's last: stock's 17th field is its own */
+	/* ---- ME 267 GEM port PM history data (mib_GemPortPMHD; stock's 9th field is its own) ---- */
+	A_ST(267, 1, 1, 0, 1),		/* #1  IntervalEndTime */
+	A_ST(267, 2, 2, 1, 7),		/* #2  ThresholdData12Id */
+	A_CNT(267, 3, 4, 3),		/* #3  LostPkts */
+	A_CNT(267, 4, 4, 7),		/* #4  MisinsertedPkts */
+	A_CNT(267, 5, 5, 11),		/* #5  ReceivedPkts */
+	A_CNT(267, 6, 5, 16),		/* #6  ReceivedBlocks */
+	A_CNT(267, 7, 5, 21),		/* #7  TransmittedBlocks */
+	A_CNT(267, 8, 4, 26),		/* #8  ImpairedBlocks */
+	/* ---- ME 312 FEC PM history data (mib_FecPMHD) ---- */
+	A_ST(312, 1, 1, 0, 1),		/* #1  IntervalEndTime */
+	A_ST(312, 2, 2, 1, 7),		/* #2  ThresholdData12Id */
+	A_CNT(312, 3, 4, 3),		/* #3  CorrectedBytes */
+	A_CNT(312, 4, 4, 7),		/* #4  CorrectedCodeWords */
+	A_CNT(312, 5, 4, 11),		/* #5  UncorrectableCodeWords */
+	A_CNT(312, 6, 4, 15),		/* #6  TotalCodeWords */
+	A_CNT(312, 7, 2, 19),		/* #7  FecSeconds */
 	/* ---- ME 341 GEM port network CTP PM history data (mib_GemPortNetworkCtpPMHD) ---- */
 	A_ST(341, 1, 1, 0, 1),		/* #1  IntervalEndTime */
 	A_ST(341, 2, 2, 1, 7),		/* #2  ThresholdData12Id */
