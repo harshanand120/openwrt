@@ -2032,6 +2032,9 @@ static int luna_eth_stop(struct net_device *ndev)
 #define SW_TAG_LAN_MASK	0x7	/* forwarding mask: LAN ports 0,1,2 (CPU port = 3) */
 
 /* @word2: the descriptor's egress steering, 0 = the switch's L2 lookup. */
+#ifndef LUNA_CHIP_LAN_WORD3
+#define LUNA_CHIP_LAN_WORD3	0
+#endif
 static __always_inline netdev_tx_t luna_eth_xmit_word2(struct sk_buff *skb, struct net_device *ndev, u32 word2)
 {
 	struct luna_eth *ep = netdev_priv(ndev);
@@ -2106,11 +2109,12 @@ static __always_inline netdev_tx_t luna_eth_xmit_word2(struct sk_buff *skb, stru
 	/* PLAIN frame (cputag/TAG_AWARE trio gave 0 egress even with the correct
 	 * GMAC CPUtagCR — reverted). The bootloader's own TX path writes NO cputag
 	 * either. */
-	ep->tx_ring[i].opts2 = word2;
-	ep->tx_ring[i].opts3 = 0;
+	ep->tx_ring[i].opts2 = LUNA_CHIP_LAN_WORD3 ? TXD2_OMCI_CPUTAG : word2;
+	ep->tx_ring[i].opts3 = LUNA_CHIP_LAN_WORD3;
 #endif
 	ep->tx_ring[i].opts4 = 0;
-	opts1 = D_OWN | D_FS | D_LS | D_TXCRC | (len & TXD_LEN_MASK);
+	opts1 = D_OWN | D_FS | D_LS | D_TXCRC | (len & TXD_LEN_MASK) |
+		(LUNA_CHIP_LAN_WORD3 ? TXD0_OMCI_KEEP_DISLRN_PSEL : 0);
 	if (i == tx_eor_slot(ep))
 		opts1 |= D_EOR;
 	wmb();				/* descriptor body before ownership */

@@ -164,6 +164,12 @@ struct luna_eth_chip_state {
 static void luna_chip_wan_rx_mode(struct net_device *ndev);
 #define LUNA_CHIP_WAN_RX_MODE luna_chip_wan_rx_mode
 #endif
+/* Tagged frames otherwise pass between PON and CPU only. With this the LAN ports join every VLAN, the
+ * switch learns nothing and floods to the CPU alone, and the CPU names the LAN ports itself. */
+static bool cpu_bridge = true;
+module_param(cpu_bridge, bool, 0444);
+MODULE_PARM_DESC(cpu_bridge, "carry every VLAN between LAN and PON through the CPU (default 1)");
+#define LUNA_CHIP_LAN_WORD3	(cpu_bridge ? 0x3u << 23 : 0)	/* opts3[28:23] = egress ports 0, 1 */
 #include "luna_eth.c"
 
 /* SW-follows-HW slot mapping. */
@@ -286,7 +292,7 @@ static int rtl9602c_vlan_write(struct luna_eth *ep, u16 vid, u32 mbr, u32 untag,
  * names its multicast VLAN to the ONU. The VLANs written after this one take their own entries. */
 static int rtl9602c_wan_vids_admit(struct luna_eth *ep)
 {
-	u32 mbr = BIT(ep->swm->pon_port) | BIT(ep->swm->cpu_port);
+	u32 mbr = cpu_bridge ? ep->swm->port_mask : BIT(ep->swm->pon_port) | BIT(ep->swm->cpu_port);
 	u16 vid;
 
 	for (vid = 1; vid < 4095; vid++)
@@ -341,6 +347,12 @@ static void luna_chip_sw_min_init(struct luna_eth *ep)
 		  ep->sw + ep->swm->unkn_mc_flood);
 	iowrite32((ioread32(ep->sw + ep->swm->unkn_uc_flood) | ep->swm->port_mask) & ~BIT(ep->swm->pon_port),
 		  ep->sw + ep->swm->unkn_uc_flood);
+	if (cpu_bridge) {
+		iowrite32(BIT(ep->swm->cpu_port), ep->sw + ep->swm->bc_flood);
+		iowrite32(BIT(ep->swm->cpu_port), ep->sw + ep->swm->unkn_mc_flood);
+		iowrite32(BIT(ep->swm->cpu_port), ep->sw + ep->swm->unkn_uc_flood);
+		iowrite32(0, ep->sw + SW_SYS_LRN_LIMITNO);	/* learn nothing: every frame misses */
+	}
 	rtl9602c_pon_mc_policy(ep);
 	/* Unknown-unicast that misses the L2 lookup (the host's */
 	iowrite32(0, ep->sw + ep->swm->lut_unkn_uc_da);	/* all ports FORWARD */
