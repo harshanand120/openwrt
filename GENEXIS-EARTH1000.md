@@ -5,8 +5,11 @@ A bad flash can brick the ONU, and a misbehaving ONU can disturb other customers
 the same fibre. Use it at your own risk, and only on a line you are allowed to use.
 This project is not affiliated with Genexis, Realtek or any ISP.
 
-This branch turns the ONU into a transparent bridge: VLANs 100 and 660 pass tagged
-between the fibre and the LAN port, and your own router does the rest.
+This branch turns the ONU into a transparent bridge: the VLANs your ISP provisions (up to
+4) pass tagged between the fibre and the LAN port, and your own router does the rest.
+
+Your router must use the ISP's own VLAN tags. The ISP's tagging rules for the LAN port
+(OMCI ME 171), which can add, change or drop tags, are received but not applied.
 
 ## Hardware
 
@@ -86,15 +89,16 @@ reboot
 The bridge is set in `/etc/config/gpon`:
 
 ```sh
-uci add_list gpon.bridge.vlan='200'     # carry one more VLAN
-uci del_list gpon.bridge.vlan='660'     # stop carrying one
+uci add_list gpon.bridge.vlan='100'     # carry only the VLANs listed
+uci add_list gpon.bridge.vlan='660'
 uci set gpon.bridge.hw_forward='1'      # 1: in the switch, 0: through the CPU
 uci commit gpon
 reboot
 ```
 
-A VLAN passes only if the OLT has provisioned it too. The list is applied at boot, to
-`/etc/config/network` and to the switch.
+With no list, which is the default, every VLAN the OLT provisions passes. With a list, only
+those pass, and only if the OLT has provisioned them too. `hw_forward='0'` needs a list. The
+list is applied at boot, to `/etc/config/network` and to the switch.
 
 ## Changes from upstream
 

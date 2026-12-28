@@ -1,6 +1,5 @@
-# One bridge, two VLAN groups: the login (VLAN 1, untagged) lives on the LAN jack only;
-# the ISP's 100 and 660 pass tagged between LAN and fibre and never reach the box itself.
-# Another service VLAN = one more bridge-vlan block like 660.
+# The login (VLAN 1, untagged) lives on the LAN jack only. The ISP's VLANs pass tagged between LAN and
+# fibre in the switch and never reach the box itself; see 'config bridge' in /etc/config/gpon.
 config interface 'loopback'
 	option device 'lo'
 	option proto 'static'
@@ -17,20 +16,6 @@ config bridge-vlan
 	option device 'br-lan'
 	option vlan '1'
 	list ports 'eth0:u*'
-
-config bridge-vlan
-	option device 'br-lan'
-	option vlan '100'
-	option local '0'
-	list ports 'eth0:t'
-	list ports 'gpon0:t'
-
-config bridge-vlan
-	option device 'br-lan'
-	option vlan '660'
-	option local '0'
-	list ports 'eth0:t'
-	list ports 'gpon0:t'
 
 config interface 'lan'
 	option device 'br-lan.1'
