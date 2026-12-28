@@ -1831,6 +1831,16 @@ static int luna_cam_xact(enum luna_cam cam, u32 mode, u32 index, u16 *value, boo
 	return rc < 0 ? rc : 0;
 }
 
+/* GEM Port-IDs the OLT marked encrypted. The marks belong to one activation. */
+static DECLARE_BITMAP(gpon_aes_ports, 4096);
+
+static void gpon_ds_traffic_set(u32 flow, u16 gem, u32 type)
+{
+	if (test_bit(gem & 0xfff, gpon_aes_ports))
+		type |= BIT(4);
+	gpon_wr(GPON_GTC_DS_TRAFFIC_CFG + flow * DS_TRAFFIC_CFG_STRIDE, type);
+}
+
 static int luna_port_cam_write(u32 flow, u16 gem)
 {
 	return luna_cam_xact(LUNA_CAM_PORT, GPON_GTC_CAM_OP_WRITE, flow, &gem, NULL);
@@ -3060,8 +3070,7 @@ static int gpon_install_omcc(u16 gem)
 		pr_err("luna-gpon: OMCC DS GEM install timeout\n");
 		return rc;
 	}
-	gpon_wr(GPON_GTC_DS_TRAFFIC_CFG + GPON_OMCC_FLOW * DS_TRAFFIC_CFG_STRIDE,
-		DS_TRAFFIC_IS_OMCI);
+	gpon_ds_traffic_set(GPON_OMCC_FLOW, gem, DS_TRAFFIC_IS_OMCI);
 
 	/* DS OMCI PTI: tell the GTC how to detect the end of an OMCI GEM frame for
 	 * reassembly. At reset this register is 0, so the GTC never recognises an OMCI
@@ -3937,7 +3946,7 @@ static int luna_shared_install(unsigned int i, u16 gem)
 	rc = luna_port_cam_write(flow, gem);
 	if (rc < 0)
 		return rc;
-	gpon_wr(GPON_GTC_DS_TRAFFIC_CFG + flow * DS_TRAFFIC_CFG_STRIDE, 0x2);
+	gpon_ds_traffic_set(flow, gem, 0x2);
 	pi_packed_set(PI_PON_SID2QID, flow, 7, qid);
 	pi_packed_set(PI_PON_SIDVALID, flow, 1, 1);
 	pi_packed_set(PI_PON_SID_Q_MAP_DS, flow, 2, 0);
@@ -4021,7 +4030,7 @@ static int luna_svc_install(unsigned int i, u16 gem)
 	rc = luna_port_cam_write(flow, gem);
 	if (rc < 0)
 		return rc;
-	gpon_wr(GPON_GTC_DS_TRAFFIC_CFG + flow * DS_TRAFFIC_CFG_STRIDE, 0x2);
+	gpon_ds_traffic_set(flow, gem, 0x2);
 	pi_packed_set(PI_PON_SID2QID, flow, 7, qid);
 	pi_packed_set(PI_PON_SIDVALID, flow, 1, 1);
 	pi_packed_set(PI_PON_SID_Q_MAP_DS, flow, 2, 0);
@@ -4383,7 +4392,7 @@ int gpon_install_data_gem(void)
 		return rc;
 	}
 	/* DATA flow DS routing = 0x2 (BIT1). */
-	gpon_wr(GPON_GTC_DS_TRAFFIC_CFG + GPON_DATA_FLOW * DS_TRAFFIC_CFG_STRIDE, 0x2);
+	gpon_ds_traffic_set(GPON_DATA_FLOW, gpon_data_gem_port, 0x2);
 
 	/* US GEM-port map: the data flow -> the OLT's gem, the gem-id stamped on US
 	 * data frames. Same shared gpon_gtc_us_gem_stamp() as the OMCC stamp, and the
@@ -5407,7 +5416,12 @@ static void luna_op_set_hw_onu_id(void *sh, u8 onu_id)
 
 static void luna_op_on_below_o5(void *sh)
 {
+	unsigned int f;
+
 	(void)sh;
+	bitmap_zero(gpon_aes_ports, 4096);
+	for (f = 0; f < 128; f++)
+		gpon_field(GPON_GTC_DS_TRAFFIC_CFG + f * DS_TRAFFIC_CFG_STRIDE, 4, 4, 0);
 	gpon_below_o5();
 }
 
@@ -5485,6 +5499,25 @@ static void luna_op_aes_stage_key(void *sh, const u8 key[16])
 {
 	(void)sh;
 	gpon_aes_stage_key(key);
+}
+
+static void luna_op_port_encrypt(void *sh, u16 port, bool encrypted)
+{
+	unsigned int f, n = 0;
+
+	(void)sh;
+	if (encrypted == test_bit(port, gpon_aes_ports))
+		return;
+	assign_bit(port, gpon_aes_ports, encrypted);
+	for (f = 0; f < 128; f++) {
+		int e = gpon_ds_cam_read(f);
+
+		if (e < 0 || !(e & BIT(16)) || (e & 0xfff) != port)
+			continue;
+		gpon_field(GPON_GTC_DS_TRAFFIC_CFG + f * DS_TRAFFIC_CFG_STRIDE, 4, 4, encrypted);
+		n++;
+	}
+	luna_log("GEM %u: AES %s (%u flows)\n", port, encrypted ? "on" : "off", n);
 }
 
 static int luna_op_install_omcc(void *sh, u16 gem)
@@ -5816,6 +5849,7 @@ static const struct gpon_ploam_ops luna_ploam_ops __maybe_unused = {
 	.analog_relock	= luna_op_analog_relock,
 	.o3_feed_reset	= luna_op_o3_feed_reset,
 	.aes_stage_key	= luna_op_aes_stage_key,
+	.port_encrypt	= luna_op_port_encrypt,
 	.install_omcc	= luna_op_install_omcc,
 	.install_tcont	= luna_op_install_tcont,
 	.data_alloc_changed = luna_data_alloc_changed,
