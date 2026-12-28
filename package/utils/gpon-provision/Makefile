@@ -60,6 +60,7 @@ define Package/gpon-provision/install
 	$(INSTALL_BIN) ./files/gpon-vlan-check $(1)/usr/sbin/gpon-vlan-check
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/gpon_provision.init $(1)/etc/init.d/gpon_provision
+	$(INSTALL_BIN) ./files/gpon_bridge.init $(1)/etc/init.d/gpon_bridge
 	$(INSTALL_BIN) ./files/gpon_wan_auto.init $(1)/etc/init.d/gpon_wan_auto
 	$(INSTALL_BIN) ./files/gpon_vlan_watch.init $(1)/etc/init.d/gpon_vlan_watch
 	$(INSTALL_BIN) ./files/gpon_capture.init $(1)/etc/init.d/gpon_capture

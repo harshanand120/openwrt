@@ -1,0 +1,93 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Applies 'config bridge' of /etc/config/gpon. The VLAN list is applied at boot only, before the network and
+# the PON start: the switch never holds a VLAN that was taken off the list. hw_forward is applied by a
+# restart of this service too. No such section, or a wrong VLAN in it: the VLANs stay as they are.
+
+START=08
+
+HW=${GPON_BRIDGE_HW:-/sys/module/rtl9602c_eth/parameters}
+BR=br-lan
+PON=gpon0
+
+say() { echo "gpon-bridge: $*" > "${GPON_BRIDGE_LOG:-/dev/kmsg}"; }	# runs before logd
+
+# The list as "100 660", each once. Fails on anything that is not a service VLAN; 1 is the login's.
+bridge_vids() {
+	local v out=
+	for v in $1; do
+		case "$v" in ''|0*|*[!0-9]*|?????*) say "'$v' is not a VLAN: list ignored"; return 1 ;; esac
+		[ "$v" -ge 2 ] && [ "$v" -le 4094 ] || { say "VLAN $v is not allowed: list ignored"; return 1; }
+		case " $out " in *" $v "*) ;; *) out="${out:+$out }$v" ;; esac
+	done
+	set -- $out
+	[ $# -le 8 ] || { say "more than 8 VLANs: list ignored"; return 1; }
+	echo "$out"
+}
+
+is_pon_bridge() {
+	local name ports
+	config_get name "$1" name
+	config_get ports "$1" ports
+	[ "$name" = "$BR" ] || return 0
+	case " $ports " in *" $PON "*) pon_bridge=1 ;; esac
+}
+
+# Only VLANs that reach the fibre are ours; the login's VLAN has no PON port.
+sync_vlan() {
+	local dev vlan ports
+	config_get dev "$1" device
+	config_get vlan "$1" vlan
+	config_get ports "$1" ports
+	[ "$dev" = "$BR" ] || return 0
+	case " $ports" in *" $PON"*) ;; *) return 0 ;; esac
+	case " $vids " in
+	*" $vlan "*) have="$have $vlan" ;;
+	*) uci -q delete "network.$1" && changed=1 ;;
+	esac
+}
+
+apply_vlans() {
+	local vids have= changed= pon_bridge= v s
+	config_load gpon
+	config_get vids bridge vlan
+	[ -n "$vids" ] || return 0
+	vids=$(bridge_vids "$vids") || return 0
+
+	config_load network
+	config_foreach is_pon_bridge device
+	[ -n "$pon_bridge" ] || { say "$BR does not hold $PON: list ignored"; return 0; }
+	config_foreach sync_vlan bridge-vlan
+	for v in $vids; do
+		case " $have " in *" $v "*) continue ;; esac
+		s=$(uci add network bridge-vlan) || return 1
+		uci set "network.$s.device=$BR"
+		uci set "network.$s.vlan=$v"
+		uci set "network.$s.local=0"
+		uci add_list "network.$s.ports=eth0:t"
+		uci add_list "network.$s.ports=$PON:t"
+		changed=1
+	done
+	[ -z "$changed" ] || { uci commit network; say "VLANs now: $vids"; }
+	[ ! -w "$HW/hw_bridge_vids" ] || echo "$vids" | tr ' ' ',' > "$HW/hw_bridge_vids"
+}
+
+apply_forward() {
+	local on
+	config_load gpon
+	config_get on bridge hw_forward
+	case "$on" in
+	0|1) [ ! -w "$HW/hw_bridge" ] || echo "$on" > "$HW/hw_bridge" ;;
+	'') ;;
+	*) say "hw_forward '$on' is neither 0 nor 1: ignored" ;;
+	esac
+}
+
+boot() {
+	apply_vlans
+	apply_forward
+}
+
+start() {
+	apply_forward
+}

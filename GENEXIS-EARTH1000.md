@@ -83,7 +83,18 @@ uci commit gpon
 reboot
 ```
 
-The VLANs are in `/etc/config/network`. For another service, copy the `660` block.
+The bridge is set in `/etc/config/gpon`:
+
+```sh
+uci add_list gpon.bridge.vlan='200'     # carry one more VLAN
+uci del_list gpon.bridge.vlan='660'     # stop carrying one
+uci set gpon.bridge.hw_forward='1'      # 1: in the switch, 0: through the CPU
+uci commit gpon
+reboot
+```
+
+A VLAN passes only if the OLT has provisioned it too. The list is applied at boot, to
+`/etc/config/network` and to the switch.
 
 ## Changes from upstream
 
