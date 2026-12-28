@@ -85,3 +85,20 @@ define Device/hsgq_x100dg
   DEVICE_PACKAGES := -iw gpon-provision
 endef
 TARGET_DEVICES += hsgq_x100dg
+
+define Device/genexis_earth-1000
+  DEVICE_VENDOR := Genexis
+  DEVICE_MODEL := Earth-1000
+  DEVICE_DTS := rtl9602c_earth1000
+  DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
+  SOC := rtl9602c
+  # Stock bank 0: k0 3 MiB, r0 4864 KiB. 32 MB of RAM: test boots use the
+  # kernel.bin/rootfs.bin pair through phram, like the X100DG.
+  KERNEL_SIZE := $(call flash_kernel_size,3072k)
+  IMAGE_SIZE := 4864k
+  IMAGES := kernel.bin rootfs.bin
+  IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
+  IMAGE/rootfs.bin := append-rootfs | check-size
+  DEVICE_PACKAGES := -iw gpon-provision
+endef
+TARGET_DEVICES += genexis_earth-1000
