@@ -5,7 +5,7 @@
 # (gpon-wifi), a PPPoE account to its WAN (gpon-ppp), a factory reset (gpon-reset); a GPON O5 loss to the
 # unit's events (crashlog o5, where the image has it).
 
-START=99
+# START=99 (off: plain bridge)
 USE_PROCD=1
 
 start_service() {

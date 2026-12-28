@@ -91,7 +91,6 @@ DEFAULT_PACKAGES += \
 	kmod-gpio-button-hotplug \
 	uboot-envtools \
 	iw \
-	kmod-mtdoops \
-	onu-cwmp
+	kmod-mtdoops
 
 $(eval $(call BuildTarget))

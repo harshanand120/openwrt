@@ -89,6 +89,7 @@ hk_generate_as_needed()
 	hk_cfg_dir='/etc/dropbear'
 
 	[ -d "${hk_cfg_dir}" ] || mkdir -p "${hk_cfg_dir}"
+	touch "${hk_cfg_dir}/.w" 2>/dev/null || mount -t tmpfs -o mode=0700,size=64k tmpfs "${hk_cfg_dir}"
 
 	kgen=
 	for ktype in ${ktype_all} ; do
