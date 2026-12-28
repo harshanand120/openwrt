@@ -1,3 +1,8 @@
+> ## Genexis Earth-1000 branch (experimental)
+>
+> This branch adds the Genexis Earth-1000 ONU as a transparent bridge.
+> **→ [GENEXIS-EARTH1000.md](GENEXIS-EARTH1000.md)**
+>
 > ## This fork: a clean-room GPON ONU port
 >
 > This is not stock OpenWrt. It carries a from-scratch GPON ONU port —
