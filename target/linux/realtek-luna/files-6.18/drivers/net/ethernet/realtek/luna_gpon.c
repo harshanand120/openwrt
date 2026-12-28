@@ -118,6 +118,7 @@ static void luna_omci_identity_reset(const u8 sn[8]);
 static void luna_omci_seq_show(struct seq_file *s);
 static int luna_data_retire(void);
 static void luna_svc_teardown_all(void);
+static void luna_shared_teardown_all(void);
 static int luna_queue_drain(u8 qid);
 static void luna_queue_arm(u8 qid);
 static void luna_us_classify_edge(void);
@@ -328,6 +329,10 @@ static bool alloc_cam_park = true;
 static u16 luna_idle_alloc[LUNA_IDLE_TCONT_N];	/* the alloc each idle T-CONT holds, 0 = free */
 static u16 luna_svc_gem[LUNA_IDLE_TCONT_N];	/* the service GEM a pool T-CONT carries, 0 = idle GEM only */
 static struct omci_meter luna_meter;		/* ME 280 on the upstream queues */
+/* Service GEMs whose T-CONT is the data T-CONT itself: own flow, the data queue. */
+#define LUNA_SHARED_N		4
+#define LUNA_SHARED_FLOW(i)	(LUNA_SVC_FLOW_FIRST + LUNA_IDLE_TCONT_N + (i))
+static u16 luna_shared_gem[LUNA_SHARED_N];
 static u32 luna_svc_vid_flow[LUNA_SVC_VIDS];	/* vid << 8 | flow, 0 = free; read lockless by the WAN TX */
 static u16 luna_data_tcont_alloc;		/* the alloc GPON_DATA_TCONT holds, 0 = none */
 module_param(alloc_cam_park, bool, 0644);
@@ -2980,6 +2985,9 @@ static void rtl9602c_ponmac_modeset_gpon(bool keep_data)
 	for (i = 0; i < LUNA_IDLE_TCONT_N; i++)
 		if (luna_svc_gem[i])
 			__set_bit(luna_svc_flow(i), keep);
+	for (i = 0; keep_data && i < LUNA_SHARED_N; i++)
+		if (luna_shared_gem[i])
+			__set_bit(LUNA_SHARED_FLOW(i), keep);
 	pi_packed_fill(PI_PON_SIDVALID, swc->classify_sid_num, 1, 0, keep);
 	pi_packed_fill(PI_PON_SID2QID, swc->classify_sid_num, 7, swc->scratch_phys_qid & 0x7f, keep);
 
@@ -3859,6 +3867,10 @@ static void luna_svc_publish(const struct omci_vlan_service *svc, unsigned int n
 		for (i = 0; i < LUNA_IDLE_TCONT_N && m < LUNA_SVC_VIDS; i++)
 			if (luna_svc_gem[i] && luna_svc_gem[i] == svc[k].gem_port)
 				WRITE_ONCE(luna_svc_vid_flow[m++], (u32)svc[k].vid << 8 | luna_svc_flow(i));
+	for (k = 0; k < n; k++)
+		for (i = 0; i < LUNA_SHARED_N && m < LUNA_SVC_VIDS; i++)
+			if (luna_shared_gem[i] && luna_shared_gem[i] == svc[k].gem_port)
+				WRITE_ONCE(luna_svc_vid_flow[m++], (u32)svc[k].vid << 8 | LUNA_SHARED_FLOW(i));
 	while (m < LUNA_SVC_VIDS)
 		WRITE_ONCE(luna_svc_vid_flow[m++], 0);
 }
@@ -3884,10 +3896,102 @@ static void luna_svc_teardown(unsigned int i)
 	luna_svc_gem[i] = 0;
 }
 
+/* The queue belongs to the data flow: a shared service never drains or arms it. */
+static void luna_shared_teardown(unsigned int i)
+{
+	u8 flow = LUNA_SHARED_FLOW(i);
+	unsigned int k;
+
+	if (!luna_shared_gem[i])
+		return;
+	for (k = 0; k < LUNA_SVC_VIDS; k++)
+		if ((READ_ONCE(luna_svc_vid_flow[k]) & 0xff) == flow)
+			WRITE_ONCE(luna_svc_vid_flow[k], 0);
+	pi_packed_set(PI_PON_SIDVALID, flow, 1, 0);
+	gpon_gtc_us_gem_stamp(&gpon_io, &luna_gpon_chip.gtc, flow, 0);
+	if (luna_cam_xact(LUNA_CAM_PORT, GPON_GTC_CAM_OP_CLEAN, flow, NULL, NULL))
+		pr_warn("luna-gpon: shared flow %u: DS GEM %u CAM clean failed\n", flow, luna_shared_gem[i]);
+	else
+		gpon_field(GPON_GTC_DS_TRAFFIC_CFG + flow * DS_TRAFFIC_CFG_STRIDE, 4, 0, 0);
+	luna_log("service GEM %u off the data T-CONT\n", luna_shared_gem[i]);
+	luna_shared_gem[i] = 0;
+}
+
+static void luna_shared_teardown_all(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < LUNA_SHARED_N; i++)
+		luna_shared_teardown(i);
+}
+
+static int luna_shared_install(unsigned int i, u16 gem)
+{
+	u8 flow = LUNA_SHARED_FLOW(i), qid = luna_data_qid;
+	int rc;
+
+	/* Recorded first: a half-done install is still torn down. */
+	luna_shared_gem[i] = gem;
+	if (!gpon_gtc_us_gem_stamp(&gpon_io, &luna_gpon_chip.gtc, flow, gpon_gem_us_port_id(gem)))
+		return -ENODEV;
+	rc = luna_port_cam_write(flow, gem);
+	if (rc < 0)
+		return rc;
+	gpon_wr(GPON_GTC_DS_TRAFFIC_CFG + flow * DS_TRAFFIC_CFG_STRIDE, 0x2);
+	pi_packed_set(PI_PON_SID2QID, flow, 7, qid);
+	pi_packed_set(PI_PON_SIDVALID, flow, 1, 1);
+	pi_packed_set(PI_PON_SID_Q_MAP_DS, flow, 2, 0);
+	luna_us_classify_edge();
+	if (pi_packed_get(PI_PON_SIDVALID, flow, 1) != 1 || pi_packed_get(PI_PON_SID2QID, flow, 7) != qid)
+		return -EIO;
+	luna_log("service GEM %u shares the data T-CONT (alloc 0x%x) flow %u queue %u\n",
+		 gem, luna_data.armed.alloc, flow, qid);
+	return 0;
+}
+
+static bool luna_shared_wants(const struct omci_vlan_service *s)
+{
+	return luna_data.armed.installed && !luna_data.armed.rides_omcc && s->vid && s->alloc_known &&
+	       s->alloc_id == luna_data.armed.alloc && s->gem_port != luna_data.armed.gem;
+}
+
+static void luna_shared_sync(const struct omci_vlan_service *svc, unsigned int n)
+{
+	unsigned int i, k;
+	int rc;
+
+	for (i = 0; i < LUNA_SHARED_N; i++) {
+		for (k = 0; k < n; k++)
+			if (luna_shared_wants(&svc[k]) && svc[k].gem_port == luna_shared_gem[i])
+				break;
+		if (k == n)
+			luna_shared_teardown(i);
+	}
+	for (k = 0; k < n; k++) {
+		int slot = -1;
+
+		if (!luna_shared_wants(&svc[k]))
+			continue;
+		for (i = 0; i < LUNA_SHARED_N && luna_shared_gem[i] != svc[k].gem_port; i++)
+			if (!luna_shared_gem[i] && slot < 0)
+				slot = i;
+		if (i < LUNA_SHARED_N)
+			continue;	/* already carried */
+		rc = slot < 0 ? -ENOSPC : luna_shared_install(slot, svc[k].gem_port);
+		if (rc) {
+			pr_warn_ratelimited("luna-gpon: service GEM %u on the data T-CONT failed (%d)\n",
+					    svc[k].gem_port, rc);
+			if (slot >= 0)
+				luna_shared_teardown(slot);
+		}
+	}
+}
+
 static void luna_svc_teardown_all(void)
 {
 	unsigned int i;
 
+	luna_shared_teardown_all();
 	for (i = 0; i < LUNA_IDLE_TCONT_N; i++)
 		luna_svc_teardown(i);
 }
@@ -3953,6 +4057,7 @@ static void luna_services_sync(const struct omci_vlan_service *svc, unsigned int
 			luna_svc_teardown(i);
 		}
 	}
+	luna_shared_sync(svc, n);
 	luna_svc_publish(svc, n);
 }
 
@@ -4699,6 +4804,7 @@ static int luna_data_retire(void)
 	 * by this CPU fence; the selected dedicated PON queue is drained below. */
 	if (luna_omci.tx_fence)
 		luna_omci.tx_fence(luna_omci.cookie);
+	luna_shared_teardown_all();	/* they feed the queue drained below */
 	if (luna_data.sid_dirty) {
 		pi_packed_set(PI_PON_SIDVALID, GPON_DATA_FLOW, 1, 0);
 		pi_packed_set(PI_PON_SIDVALID, GPON_CTRL_FLOW, 1, 0);
