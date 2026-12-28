@@ -3678,6 +3678,29 @@ static const struct omci_me_inst *omci_store_get(const struct omci_onu *o, u16 c
 	return NULL;
 }
 
+/* The GEM IW TP behind a bridge port: named directly, or by the first P-bit of its 802.1p mapper that has one.
+ * Limitation: one GEM per mapper; an OLT that splits a VLAN's priorities over several GEMs needs a flow per P-bit. */
+static const struct omci_me_inst *omci_port_iw(const struct omci_onu *o, const struct omci_me_inst *bp)
+{
+	const struct omci_me_inst *m, *iw;
+	u16 tp, k;
+
+	if (!bp || bp->blen < 6)
+		return NULL;
+	tp = (u16)bp->body[4] << 8 | bp->body[5];
+	if (bp->body[3] == OMCI_BRIDGE_TP_GEM_IW)
+		return omci_store_get(o, OMCI_ME_GEM_IW_TP, tp);
+	if (bp->body[3] != OMCI_BRIDGE_TP_PBIT_MAPPER)
+		return NULL;
+	m = omci_store_get(o, OMCI_ME_PBIT_MAPPER, tp);
+	for (k = 2; m && k <= 16 && k + 2 <= m->blen; k += 2) {
+		iw = omci_store_get(o, OMCI_ME_GEM_IW_TP, (u16)m->body[k] << 8 | m->body[k + 1]);
+		if (iw)
+			return iw;
+	}
+	return NULL;
+}
+
 /* The GEM CTP instance of the service whose bridge port filters @vid: ME 84 shares
  * its ME 47's instance, whose TP (#3 type 5, #4 pointer) is a GEM IW TP (ME 266),
  * whose #1 is the GEM CTP -- G.988 9.3.4, 9.3.11, 9.2.4.  -> false when none does. */
@@ -3685,9 +3708,7 @@ static bool omci_port_ctp(const struct omci_onu *o, const struct omci_me_inst *b
 {
 	const struct omci_me_inst *iw;
 
-	if (!bp || bp->blen < 6 || bp->body[3] != OMCI_BRIDGE_TP_GEM_IW)
-		return false;
-	iw = omci_store_get(o, OMCI_ME_GEM_IW_TP, (u16)bp->body[4] << 8 | bp->body[5]);
+	iw = omci_port_iw(o, bp);
 	if (!iw || iw->blen < 2)
 		return false;
 	*ctp = (u16)iw->body[0] << 8 | iw->body[1];
