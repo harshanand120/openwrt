@@ -5416,12 +5416,18 @@ static void luna_op_set_hw_onu_id(void *sh, u8 onu_id)
 
 static void luna_op_on_below_o5(void *sh)
 {
+	unsigned long flags;
 	unsigned int f;
 
 	(void)sh;
 	bitmap_zero(gpon_aes_ports, 4096);
 	for (f = 0; f < 128; f++)
 		gpon_field(GPON_GTC_DS_TRAFFIC_CFG + f * DS_TRAFFIC_CFG_STRIDE, 4, 4, 0);
+	spin_lock_irqsave(&luna_omci_lock, flags);
+	if (luna_omci.onu)
+		luna_omci.onu->mds = luna_omci.seed;
+	spin_unlock_irqrestore(&luna_omci_lock, flags);
+	luna_log("MDS back to the boot seed\n");
 	gpon_below_o5();
 }
 
