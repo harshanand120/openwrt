@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Once per boot: when the WAN still has no default route two minutes after O5, gpon-wan-discover --auto.
 
-# START=99 (off: plain bridge)
+START=99
 USE_PROCD=1
 
 start_service() {
