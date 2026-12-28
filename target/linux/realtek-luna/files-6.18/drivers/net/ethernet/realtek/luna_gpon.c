@@ -904,6 +904,9 @@ static bool unranged_reseat = true;
 module_param(unranged_reseat, bool, 0644);
 MODULE_PARM_DESC(unranged_reseat, "pulse the US-TX SerDes interface reset-B every ~200 ticks while un-ranged (default 1 = as shipped; 0 = the O4-wall A/B)");
 /* optical_poll: the ANI-G levels from the live chain, every 60 s and on O5 entry (2026-10-29) */
+static bool laser_restrobe;
+module_param(laser_restrobe, bool, 0644);
+MODULE_PARM_DESC(laser_restrobe, "1=reload the laser's start-up DAC seed at each O3 entry (upstream); 0=leave the settled loop alone (default, as stock)");
 static bool optical_poll = true;
 module_param(optical_poll, bool, 0644);
 MODULE_PARM_DESC(optical_poll, "1=ANI-G optical levels from the live chain every 60 s and on O5 entry (default); 0=the boot constants stay");
@@ -6352,6 +6355,24 @@ static int luna_health_show(struct seq_file *s, void *v)
 	return 0;
 }
 
+/* Before the re-strobe, so the first O3 sample shows what an idle laser holds. Caller holds bosa_lock. */
+static void luna_laser_trace(void)
+{
+	static u8 last, n;
+	u8 st = READ_ONCE(gpon_fsm_state);
+	int l;
+
+	if (st != last) {
+		last = st;
+		n = 0;
+	}
+	if (n > 80 || n++ % 4)
+		return;
+	l = bosa_read_reg(0x322);
+	luna_log("laser O%u bias=%u mod=%u uA fsu=%d\n", st, bosa_bias_ua_calc(bosa_read_reg(0x321), l),
+		 bosa_bias_ua_calc(bosa_read_reg(0x320), l < 0 ? l : l >> 4), laser_fsu_polls);
+}
+
 void gpon_optical_work_fn(struct work_struct *w)
 {
 	static unsigned long optical_next;
@@ -6370,7 +6391,9 @@ void gpon_optical_work_fn(struct work_struct *w)
 	mutex_lock(&bosa_lock);
 	if (luna_driver_ready && !luna_stopping) {
 		if (bosa_regs_live() && !laser_off && !skip_bosa) {
-			if (bosa_laser_up && xchg(&luna_laser_restrobe_owed, 0))
+			if (bosa_laser_up)
+				luna_laser_trace();
+			if (bosa_laser_up && xchg(&luna_laser_restrobe_owed, 0) && laser_restrobe)
 				luna_laser_restrobe();
 			if (bosa_laser_up)
 				bosa_laser_maint();
