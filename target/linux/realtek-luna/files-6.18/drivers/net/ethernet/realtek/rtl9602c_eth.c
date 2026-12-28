@@ -320,6 +320,23 @@ module_param(hw_bridge, bool, 0644);
 MODULE_PARM_DESC(hw_bridge, "the switch forwards the OLT's VLANs between LAN and PON without the CPU (default 1)");
 
 #define HWB_VIDS	4u
+
+/* Limitation: read without a lock, so write it before the PON is up; a later write may take two polls to settle. */
+static unsigned short hw_bridge_vids[8];
+static unsigned int hw_bridge_nvids;
+module_param_array(hw_bridge_vids, ushort, &hw_bridge_nvids, 0644);
+MODULE_PARM_DESC(hw_bridge_vids, "the only VLANs hw_bridge may forward (default: every VLAN the OLT provisions)");
+
+static bool hwb_vid_allowed(u16 vid)
+{
+	unsigned int i, n = READ_ONCE(hw_bridge_nvids);
+
+	for (i = 0; i < n && i < ARRAY_SIZE(hw_bridge_vids); i++)
+		if (READ_ONCE(hw_bridge_vids[i]) == vid)
+			return true;
+	return !n;
+}
+
 #define HWB_RULE_FIRST	32u
 #define HWB_RULES	(HWB_VIDS * 2)
 
@@ -456,7 +473,8 @@ static void hwb_work(struct work_struct *work)
 		goto unlock;
 	m = READ_ONCE(hw_bridge) && cpu_bridge ? luna_gpon_bridge_vids(all, ARRAY_SIZE(all)) : 0;
 	for (i = 0; i < m && n < HWB_VIDS; i++)
-		if (all[i] >> 8 != SW_DEFAULT_VID && all[i] >> 8 != SW_WAN_PVID && all[i] >> 8 < 4095)
+		if (all[i] >> 8 != SW_DEFAULT_VID && all[i] >> 8 != SW_WAN_PVID && all[i] >> 8 < 4095 &&
+		    hwb_vid_allowed(all[i] >> 8))
 			want[n++] = all[i];
 	mutex_lock(&ep->cs.l34.lock);
 	if (n != hwb.n || memcmp(want, hwb.set, n * sizeof(*want))) {
