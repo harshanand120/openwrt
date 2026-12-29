@@ -8,6 +8,11 @@ touch /etc/config/ubootenv
 board=$(board_name)
 
 case "$board" in
+genexis,earth-1000)
+	# Redundant environment, 8 KiB (two 4 KiB sectors) each.
+	ubootenv_add_mtd "env" "0x0" "0x2000" "0x1000" "2"
+	ubootenv_add_mtd "env2" "0x0" "0x2000" "0x1000" "2"
+	;;
 unknown,rtl9607c-unknown)
 	# Redundant environment, 16 KiB in each 128 KiB NAND block.
 	ubootenv_add_mtd "env" "0x0" "0x4000" "0x20000" "1"
