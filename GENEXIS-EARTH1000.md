@@ -30,10 +30,9 @@ Your router must use the ISP's own VLAN tags. The ISP's tagging rules for the LA
 | Hardware forwarding, about 940 Mbit/s | Many cold starts |
 | Recovery from software reconnects and a short fibre unplug | Other OLT vendors and other ISPs |
 | PON, LOS, LAN and power LEDs | Reset button (not wired up) |
-| Received and sent light within 0.1 dB of the vendor firmware | This branch's rootfs image as a whole |
+| Received and sent light within 0.1 dB of the vendor firmware | Long runs of the current image |
 | Serial number, VLAN list and forwarding set over `uci` | |
-
-The test unit runs this branch's kernel and its serial and bridge files on top of an older rootfs build.
+| Choosing the boot bank with `fw_setenv` | |
 
 Performance counters (OMCI MEs 24, 52, 89, 267, 296, 312, 334) are answered
 "attribute failed" rather than with invented numbers. Firmware updates and reboots
@@ -68,11 +67,33 @@ published.
 | r1 | 0xb40000 | 4864 KiB | bank 1 rootfs |
 
 These are the test unit's offsets; check your own `/proc/mtd`. Never write the boot, env or
-config areas. The environment copies and the laser calibration share one erase block, so do
-not write U-Boot variables from OpenWrt.
+config areas by hand.
 
-U-Boot starts the bank in `sw_commit`. Setting `sw_tryactive` starts a bank once and then
-goes back to `sw_commit`, so a restart or power cut brings the vendor firmware back.
+**Do not write to `/dev/mtdblockN` from the vendor firmware.** On the test unit's version
+(1.5-R) that hangs on the first erase and freezes the shell and the web page until a power
+cycle. Write from U-Boot or from OpenWrt instead.
+
+## Choosing the boot bank
+
+U-Boot starts the bank in `sw_commit`: 0 or 1. If `sw_tryactive` is 0 or 1 it starts that bank
+once, sets it back to 2, and later starts follow `sw_commit` again. With OpenWrt in bank 0 and
+the vendor firmware in bank 1:
+
+```sh
+fw_printenv sw_commit sw_tryactive      # show the current choice
+fw_setenv sw_tryactive 1; reboot        # vendor firmware, one time
+fw_setenv sw_commit 0                   # OpenWrt by default
+fw_setenv sw_commit 1                   # vendor firmware by default
+```
+
+From the vendor firmware the same settings are `nv getenv` and `nv setenv`.
+
+With `sw_commit` at 0, nothing brings the vendor firmware back if OpenWrt cannot boot, so keep
+the serial console at hand. The environment shares a 64 KiB block with the laser calibration;
+this branch erases that area in 4 KiB steps and keeps the calibration read-only. An older build
+of this branch cannot write the environment. If `/etc/fw_env.config` is missing after an update
+that kept your settings, remove `/etc/config/ubootenv` and run
+`sh /rom/etc/uci-defaults/30_uboot-envtools`.
 
 ## First login
 
