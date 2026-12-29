@@ -88,7 +88,16 @@
 /* Bank 0 is ours; bank 1 keeps stock 1.5-R. U-Boot passes root=31:5, so r0
  * must stay mtd5. */
 &spi_nor {
+	/* The environment, 0x40000-0x44000, shares a 64 KiB block with the config partition. */
+	realtek,erase-4k-below = <0x80000>;
+
 	partitions {
+		partition@40000 {
+			/delete-property/ read-only;	/* fw_setenv: sw_commit, sw_tryactive */
+		};
+		partition@42000 {
+			/delete-property/ read-only;
+		};
 		partition@44000 {
 			reg = <0x044000 0x03c000>;	/* identity + laser calibration */
 		};

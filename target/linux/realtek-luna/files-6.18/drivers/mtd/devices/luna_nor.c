@@ -45,7 +45,8 @@ struct luna_nor {
 	void __iomem *window;
 	void __iomem *regs;
 	struct mutex lock;
-	u8 erase_op;
+	u32 small_end;	/* below this offset erases are 4 KiB */
+	struct mtd_erase_region_info regions[2];
 };
 
 /* readl/writel are native-endian on Luna (luna_wdt relies on it too); ioread32be swaps. */
@@ -227,19 +228,21 @@ static int luna_nor_erase(struct mtd_info *mtd, struct erase_info *instr)
 	struct luna_nor *nor = mtd->priv;
 	loff_t addr = instr->addr;
 	loff_t end = instr->addr + instr->len;
+	u32 step = 0;
 	int ret = 0;
 
 	mutex_lock(&nor->lock);
-	for (; addr < end && !ret; addr += mtd->erasesize) {
+	for (; addr < end && !ret; addr += step) {
+		step = addr < nor->small_end ? SZ_4K : mtd->erasesize;
 		ret = nor_cmd(nor, OP_WREN, -1, NULL, NULL, 0);
 		if (!ret)
-			ret = nor_cmd(nor, nor->erase_op, addr, NULL, NULL, 0);
+			ret = nor_cmd(nor, step == SZ_4K ? OP_SE_4K : OP_BE_64K, addr, NULL, NULL, 0);
 		if (!ret)
 			ret = wait_idle(nor, 3000);
 	}
 	mutex_unlock(&nor->lock);
 	if (ret) {
-		instr->fail_addr = addr - mtd->erasesize;
+		instr->fail_addr = addr - step;
 		dev_err(&mtd->dev, "erase at 0x%llx failed: %d\n", (u64)instr->fail_addr, ret);
 	}
 	return ret;
@@ -283,7 +286,23 @@ static int luna_nor_probe(struct platform_device *pdev)
 	 * partition before. */
 	if (of_property_read_u32(np, "erase-size", &nor->mtd.erasesize) || nor->mtd.erasesize != SZ_4K)
 		nor->mtd.erasesize = NOR_BLOCK;
-	nor->erase_op = nor->mtd.erasesize == SZ_4K ? OP_SE_4K : OP_BE_64K;
+	/* Or only the start of the flash does (Earth-1000: the U-Boot environment shares its
+	 * 64 KiB block with the calibration): the rest keeps the faster 64 KiB erase. */
+	if (nor->mtd.erasesize == NOR_BLOCK &&
+	    !of_property_read_u32(np, "realtek,erase-4k-below", &nor->small_end)) {
+		if (nor->small_end && nor->small_end < nor->mtd.size &&
+		    IS_ALIGNED(nor->small_end, NOR_BLOCK)) {
+			nor->regions[0].erasesize = SZ_4K;
+			nor->regions[0].numblocks = nor->small_end / SZ_4K;
+			nor->regions[1].offset = nor->small_end;
+			nor->regions[1].erasesize = NOR_BLOCK;
+			nor->regions[1].numblocks = ((u32)nor->mtd.size - nor->small_end) / NOR_BLOCK;
+			nor->mtd.eraseregions = nor->regions;
+			nor->mtd.numeraseregions = ARRAY_SIZE(nor->regions);
+		} else {
+			nor->small_end = 0;
+		}
+	}
 	nor->mtd.writesize = 1;
 	nor->mtd.writebufsize = NOR_PAGE;
 	nor->mtd.owner = THIS_MODULE;
