@@ -327,16 +327,6 @@ static unsigned int hw_bridge_nvids;
 module_param_array(hw_bridge_vids, ushort, &hw_bridge_nvids, 0644);
 MODULE_PARM_DESC(hw_bridge_vids, "the only VLANs hw_bridge may forward (default: every VLAN the OLT provisions)");
 
-static bool hwb_vid_allowed(u16 vid)
-{
-	unsigned int i, n = READ_ONCE(hw_bridge_nvids);
-
-	for (i = 0; i < n && i < ARRAY_SIZE(hw_bridge_vids); i++)
-		if (READ_ONCE(hw_bridge_vids[i]) == vid)
-			return true;
-	return !n;
-}
-
 #define HWB_RULE_FIRST	32u
 #define HWB_RULES	(HWB_VIDS * 2)
 
@@ -346,7 +336,34 @@ static struct {
 	u32 set[HWB_VIDS];	/* installed, vid << 8 | flow */
 	unsigned int n;
 	int error;		/* of the last table write */
+	u16 list[ARRAY_SIZE(hw_bridge_vids)];	/* hw_bridge_vids as installed */
+	unsigned int nlist;
 } hwb;
+
+static bool hwb_listed(const u16 *list, unsigned int n, u16 vid)
+{
+	unsigned int i;
+
+	for (i = 0; i < n; i++)
+		if (list[i] == vid)
+			return true;
+	return !n;
+}
+
+/* The flood reaches the LAN in every VLAN that holds it, so an unlisted one must not. The chip's own VLANs
+ * (untagged, PON, one per port) keep their entries. */
+static int hwb_unlisted_write(struct luna_eth *ep, u32 mbr)
+{
+	int rc = 0;
+	u16 vid;
+
+	for (vid = 1; !rc && hwb.nlist && vid < 4095; vid++)
+		if (vid != SW_DEFAULT_VID && vid != SW_WAN_PVID &&
+		    !(port_vlans && vid >= SW_PORT_VID_BASE && vid < SW_PORT_VID_BASE + SW_VLAN_PB_VID_PORTS) &&
+		    !hwb_listed(hwb.list, hwb.nlist, vid))
+			rc = rtl9602c_vlan_write(ep, vid, mbr, 0, 0x1);
+	return rc;
+}
 
 /* requested: the switch above; active: VLANs the chip forwards now, as vid:flow. */
 static int hwb_status_get(char *buf, const struct kernel_param *kp)
@@ -411,6 +428,7 @@ static int hwb_clear(struct luna_eth *ep)
 	for (i = 0; i < hwb.n; i++)
 		rc = rtl9602c_vlan_write(ep, hwb.set[i] >> 8, ep->swm->port_mask, 0, 0x1) ?: rc;
 	hwb_flood(ep, BIT(ep->swm->cpu_port));
+	rc = hwb_unlisted_write(ep, ep->swm->port_mask) ?: rc;
 	rc = rtl9602c_vlan_write(ep, SW_DEFAULT_VID, 0xf, 0xf, 0x7) ?: rc;
 	for (i = 0; i < HWB_RULES; i++)
 		rc = hwb_rule_set(ep, i, 0, 0) ?: rc;
@@ -434,6 +452,7 @@ static int hwb_install(struct luna_eth *ep, const u32 *want, unsigned int n)
 			rc = hwb_rule_set(ep, i * 2 + p, want[i], p);
 	/* The untagged management VLAN leaves the PON before the flood reaches it. */
 	rc = rc ?: rtl9602c_vlan_write(ep, SW_DEFAULT_VID, 0xf & ~pon, 0xf & ~pon, 0x7);
+	rc = rc ?: hwb_unlisted_write(ep, pon | cpu);
 	if (!rc)
 		hwb_flood(ep, ep->swm->port_mask);
 	for (i = 0; !rc && i < n; i++) {
@@ -463,7 +482,9 @@ static void hwb_work(struct work_struct *work)
 {
 	struct luna_eth *ep = hwb.ep;
 	u32 want[HWB_VIDS] = {}, all[8];
-	unsigned int i, n = 0, m;
+	unsigned int i, n = 0, m, nlist;
+	u16 list[ARRAY_SIZE(hw_bridge_vids)];
+	bool relist;
 	int rc = 0;
 
 	if (!rtnl_trylock())
@@ -471,17 +492,24 @@ static void hwb_work(struct work_struct *work)
 	if (!ep->sw || !ep->cs.l34.ready || READ_ONCE(ep->closing) || READ_ONCE(ep->in_recovery) ||
 	    !netif_running(ep->ndev))
 		goto unlock;
+	nlist = min_t(unsigned int, READ_ONCE(hw_bridge_nvids), ARRAY_SIZE(list));
+	for (i = 0; i < nlist; i++)
+		list[i] = READ_ONCE(hw_bridge_vids[i]);
+	relist = nlist != hwb.nlist || memcmp(list, hwb.list, nlist * sizeof(*list));
 	m = READ_ONCE(hw_bridge) && cpu_bridge ? luna_gpon_bridge_vids(all, ARRAY_SIZE(all)) : 0;
 	for (i = 0; i < m && n < HWB_VIDS; i++)
 		if (all[i] >> 8 != SW_DEFAULT_VID && all[i] >> 8 != SW_WAN_PVID && all[i] >> 8 < 4095 &&
-		    hwb_vid_allowed(all[i] >> 8))
+		    hwb_listed(list, nlist, all[i] >> 8))
 			want[n++] = all[i];
 	mutex_lock(&ep->cs.l34.lock);
-	if (n != hwb.n || memcmp(want, hwb.set, n * sizeof(*want))) {
+	if ((n && relist) || n != hwb.n || memcmp(want, hwb.set, n * sizeof(*want))) {
 		if (hwb.n)
 			rc = hwb_clear(ep);
-		if (!rc && n)
+		if (!rc && n) {
+			memcpy(hwb.list, list, sizeof(*list) * nlist);
+			hwb.nlist = nlist;
 			rc = hwb_install(ep, want, n);
+		}
 		if (rc && !hwb.error)
 			netdev_err(ep->ndev, "hw_bridge: switch tables failed (%d), the CPU forwards\n", rc);
 		if (!rc)
