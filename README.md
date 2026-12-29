@@ -1,6 +1,7 @@
-> ## Genexis Earth-1000 branch (experimental)
+> ## OpenWrt for the Genexis Earth-1000 / Earth-1000R GPON ONU (experimental)
 >
-> This branch adds the Genexis Earth-1000 ONU as a transparent bridge.
+> This branch runs the Realtek RTL9602C-based Genexis Earth-1000 as a transparent VLAN bridge,
+> with hardware forwarding. Tested on one unit, on an Airtel India line.
 > **→ [GENEXIS-EARTH1000.md](GENEXIS-EARTH1000.md)**
 >
 > ## This fork: a clean-room GPON ONU port
