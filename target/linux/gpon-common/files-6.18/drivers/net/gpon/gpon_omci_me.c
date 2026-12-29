@@ -266,6 +266,7 @@ enum omci_attr_dyn {
 	OMCI_DYN_WAN_MAC,	/* the WAN netdev's MAC, could-not-ask until set */
 	OMCI_DYN_CTC,		/* ME 65529 #2..#5, as the board declares them */
 	OMCI_DYN_OMCC,		/* ONU2-G #2: the identity's, else the far end's */
+	OMCI_DYN_BATTERY,	/* ONU-G #6: 1 where the board's stock reports it */
 };
 
 /* One modelled attribute. */
@@ -337,7 +338,7 @@ static const struct omci_attr omci_attrs[] = {
 	A_SN(256, 3),				/* #3  Serial number */
 	A_C(256,  4,  1, 0x02),			/* #4  Traffic-mgmt option */
 	A_C(256,  5,  1, 0x00),			/* #5  ATM CC option */
-	A_C(256,  6,  1, 0x01),			/* #6  Battery backup */
+	A_D(256,  6,  1, OMCI_DYN_BATTERY),	/* #6  Battery backup */
 	A_C(256,  7,  1, 0x00),			/* #7  Admin state */
 	A_C(256,  8,  1, 0x00),			/* #8  Op state */
 	A_C(256,  9,  1, 0x00),			/* #9  Survival time */
@@ -2435,6 +2436,9 @@ static const u8 *omci_attr_bytes(struct omci_onu *o,
 		case OMCI_DYN_GEM_N:
 			val = o->cap.gem_ports;
 			break;
+		case OMCI_DYN_BATTERY:
+			val = o->cap.battery;
+			break;
 		case OMCI_DYN_CTC:
 			val = o->cap.ctc[a->attr - 2];
 			break;
@@ -3424,6 +3428,8 @@ const char *omci_onu_declare_equipment(struct omci_onu *o, omci_prop_fn prop,
 	OMCI_DECLARED(omci_onu_declare_wifi_be(o, a, alen, &reason), "wifi-radios");
 	a = prop(ctx, "wifi-ssids-per-radio", &alen);
 	OMCI_DECLARED(omci_onu_declare_wifi_ssids_be(o, a, alen, &reason), "wifi-ssids-per-radio");
+	prop(ctx, "battery-backup", &alen);
+	o->cap.battery = alen >= 0;
 	a = prop(ctx, "extra-me-instances", &alen);
 	OMCI_DECLARED(omci_onu_declare_extra_me_be(o, a, alen, &reason),
 		      "extra-me-instances");

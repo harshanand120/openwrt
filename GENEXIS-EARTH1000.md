@@ -115,8 +115,8 @@ list is applied at boot, to `/etc/config/network` and to the switch.
 
 See `git log b303450..genexis-earth-1000`. The fixes that may help other boards are the signed
 RX power offset, no laser seed reload on reconnect, the 802.1p mapper lookup, encrypted GEM
-ports, shared T-CONTs and the PM counter layouts. The bridge defaults and the battery backup
-flag affect every taroko board built from this branch.
+ports, shared T-CONTs and the PM counter layouts. The bridge defaults affect every taroko
+board built from this branch.
 
 ## Credits
 
